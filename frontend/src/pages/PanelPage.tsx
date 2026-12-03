@@ -9,12 +9,14 @@ import { matches } from "../lib/filters";
 import { AppHeader } from "../components/AppHeader";
 import {
   CLIENT_PROBE_INTERVAL_MS,
+  CLIENT_PROBE_TIMEOUT,
   SERVER_STATUS_INTERVAL_MS,
   collectProbeTargets,
   loadProbeCache,
   probeFromClient,
   pruneProbeCache,
   saveProbeCache,
+  type ProbeResult,
 } from "../lib/probe";
 import { Brand } from "../components/Brand";
 import { CommandPalette } from "../components/CommandPalette";
@@ -58,20 +60,10 @@ export function PanelPage() {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<number>>(
     loadCollapsedGroups,
   );
-  const [linkHealth, setLinkHealth] = useState<
-    Record<number, { status: "up" | "down" | "unknown"; ms: number | null }>
-  >(() => {
-    // 首次渲染直接使用本地缓存的上次探测结果（0ms 占位），避免等探测完成才显示
-    const cached = loadProbeCache();
-    const initial: Record<
-      number,
-      { status: "up" | "down" | "unknown"; ms: number | null }
-    > = {};
-    for (const [id, value] of Object.entries(cached)) {
-      initial[Number(id)] = { status: value.status, ms: value.ms };
-    }
-    return initial;
-  });
+  const [clientHealth, setClientHealth] = useState(loadProbeCache);
+  const [serverHealth, setServerHealth] = useState<Record<number, ProbeResult>>({});
+  const linkHealth = (id: number) =>
+    (me ? clientHealth[id] : undefined) ?? serverHealth[id];
   const [dragId, setDragId] = useState<number | null>(null);
   const [dragOverId, setDragOverId] = useState<number | null>(null);
   /** 手动「重新检测」进行中：按钮禁用并显示进度 */
@@ -100,6 +92,7 @@ export function PanelPage() {
    * 30s 节流避免频繁切窗口打爆目标；面板打开期间按 120s 周期常驻探测。
    */
   const lastClientProbe = useRef(0);
+  const clientProbeRun = useRef(0);
   /** force=true 由手动按钮触发：绕过 30s 节流立即探测；返回是否实际发起过客户端探测 */
   const runClientProbe = useCallback((force = false): Promise<boolean> => {
     if (!meRef.current) return Promise.resolve(false);
@@ -115,22 +108,24 @@ export function PanelPage() {
       ...panelData.ungrouped,
     ]);
     if (targets.length === 0) return Promise.resolve(false);
+    const run = ++clientProbeRun.current;
     return probeFromClient(
       targets,
       fetch,
-      5000,
+      CLIENT_PROBE_TIMEOUT,
       (id, value) => {
-        // 批内流式点亮：每个目标完成立即更新状态点，首个快链接约 100ms 出现
-        setLinkHealth((prev) => ({ ...prev, [id]: value }));
+        if (run === clientProbeRun.current) {
+          setClientHealth((prev) => ({ ...prev, [id]: value }));
+        }
       },
-      (batchResults, progress) => {
-        // 分批显示：按完成计数每 6 个凑一批整批刷新（与流式结果幂等）并更新进度；全部完成清空
-        setLinkHealth((prev) => ({ ...prev, ...batchResults }));
-        setProbeProgress(progress.done < progress.total ? progress : null);
+      (_, progress) => {
+        if (run === clientProbeRun.current) {
+          setProbeProgress(progress.done < progress.total ? progress : null);
+        }
       },
     )
       .then((map) => {
-        saveProbeCache(map);
+        if (run === clientProbeRun.current) saveProbeCache(map);
         return true;
       })
       .catch(() => false);
@@ -142,6 +137,8 @@ export function PanelPage() {
       若每次都强制出站检测，慢链接多时会拖垮面板（状态点转圈/失败）。
       60s 内重复触发降级为普通请求，直接命中服务端缓存。 */
   const lastForcedHealth = useRef(0);
+  const serverHealthRequest = useRef(0);
+  const appliedServerHealthRequest = useRef(0);
   /** manual=true 由手动按钮触发：绕过前端 60s 节流直接 refresh=1（后端仍有 30s 兜底） */
   const loadHealth = useCallback(
     (refresh: boolean, manual = false): Promise<void> => {
@@ -156,18 +153,14 @@ export function PanelPage() {
       const target = meRef.current
         ? healthApi.links(refresh)
         : healthApi.status(refresh);
+      const request = ++serverHealthRequest.current;
       return target
         .then((data) => {
-          setLinkHealth((prev) => {
-            const next = { ...prev };
-            for (const item of data.results) {
-              // 客户端探测结果优先；服务端仅补齐未探测的链接（访客/无 URL 链接）
-              if (!(item.link_id in next)) {
-                next[item.link_id] = { status: item.status, ms: item.ms };
-              }
-            }
-            return next;
-          });
+          if (request < appliedServerHealthRequest.current) return;
+          appliedServerHealthRequest.current = request;
+          setServerHealth(Object.fromEntries(
+            data.results.map(({ link_id, status, ms }) => [link_id, { status, ms }]),
+          ));
         })
         .catch(() => undefined);
     },
@@ -833,8 +826,8 @@ export function PanelPage() {
                         )}
                         draggable={canDrag}
                         isDragOver={dragOverId === link.id}
-                        status={linkHealth[link.id]?.status}
-                        statusMs={linkHealth[link.id]?.ms}
+                        status={linkHealth(link.id)?.status}
+                        statusMs={linkHealth(link.id)?.ms}
                         onStatusClick={setTrendLink}
                         onDragStart={(link) => setDragId(link.id)}
                         onDragOver={(link) => setDragOverId(link.id)}
@@ -869,8 +862,8 @@ export function PanelPage() {
                     )}
                     draggable={canDrag}
                     isDragOver={dragOverId === link.id}
-                    status={linkHealth[link.id]?.status}
-                    statusMs={linkHealth[link.id]?.ms}
+                    status={linkHealth(link.id)?.status}
+                    statusMs={linkHealth(link.id)?.ms}
                     onStatusClick={setTrendLink}
                     onDragStart={(link) => setDragId(link.id)}
                     onDragOver={(link) => setDragOverId(link.id)}
