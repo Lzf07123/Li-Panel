@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import defaultdict
+from collections.abc import Iterable
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -9,7 +11,7 @@ from fastapi.responses import RedirectResponse
 
 from app.brand_defaults import get_site_settings
 from app.db import get_db
-from app.deps import current_user, optional_user
+from app.deps import optional_user
 
 router = APIRouter(tags=["panel"])
 
@@ -59,6 +61,13 @@ def _full_link_dict(link: sqlite3.Row, mode: str) -> dict:
     return data
 
 
+def _links_by_group(links: Iterable[sqlite3.Row]) -> dict[int | None, list[sqlite3.Row]]:
+    grouped: defaultdict[int | None, list[sqlite3.Row]] = defaultdict(list)
+    for link in links:
+        grouped[link["group_id"]].append(link)
+    return grouped
+
+
 @router.get("/api/panel")
 def panel(
     request: Request,
@@ -88,48 +97,37 @@ def panel(
             "SELECT * FROM groups WHERE user_id = ? ORDER BY sort_order, id",
             (user["id"],),
         ).fetchall()
-        links = conn.execute(
+        link_rows = conn.execute(
             "SELECT * FROM links WHERE user_id = ? ORDER BY sort_order, id",
             (user["id"],),
-        ).fetchall()
+        )
+        links = _links_by_group(link_rows)
         group_payload = []
         for group in groups:
             group_links = [
                 _full_link_dict(l, mode)
-                for l in links
-                if l["group_id"] == group["id"]
+                for l in links.get(group["id"], ())
             ]
             group_payload.append({**dict(group), "links": group_links})
         ungrouped = [
-            _full_link_dict(l, mode) for l in links if l["group_id"] is None
+            _full_link_dict(l, mode) for l in links.get(None, ())
         ]
         return {"site": site_payload, "groups": group_payload, "ungrouped": ungrouped}
 
-    public_group_ids = [
-        r["id"]
-        for r in conn.execute(
-            "SELECT id FROM groups WHERE user_id IS NOT NULL AND is_public = 1 "
-            "ORDER BY sort_order, id"
-        ).fetchall()
-    ]
-    if public_group_ids:
-        placeholders = ",".join("?" for _ in public_group_ids)
-        group_rows = conn.execute(
-            f"SELECT * FROM groups WHERE id IN ({placeholders}) ORDER BY sort_order, id",
-            public_group_ids,
-        ).fetchall()
-    else:
-        group_rows = []
+    group_rows = conn.execute(
+        "SELECT id, name, icon FROM groups WHERE user_id IS NOT NULL AND is_public = 1 "
+        "ORDER BY sort_order, id"
+    ).fetchall()
     link_rows = conn.execute(
         "SELECT * FROM links WHERE is_public = 1 ORDER BY sort_order, id"
-    ).fetchall()
+    )
+    links = _links_by_group(link_rows)
 
     group_payload = []
     for group in group_rows:
         group_links = [
             _public_link_dict(l, l["guest_url_mode"] == "show")
-            for l in link_rows
-            if l["group_id"] == group["id"]
+            for l in links.get(group["id"], ())
         ]
         group_payload.append(
             {
@@ -141,8 +139,7 @@ def panel(
         )
     ungrouped = [
         _public_link_dict(l, l["guest_url_mode"] == "show")
-        for l in link_rows
-        if l["group_id"] is None
+        for l in links.get(None, ())
     ]
     return {"site": site_payload, "groups": group_payload, "ungrouped": ungrouped}
 

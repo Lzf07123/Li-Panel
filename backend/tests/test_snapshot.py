@@ -43,3 +43,13 @@ def test_snapshot_prune_keeps_latest(client, tmp_path):
 
 def test_snapshot_not_created_on_login(client, auth_headers):
     assert _snapshots(client) == []
+
+
+def test_session_activity_alone_does_not_create_snapshots(client, auth_headers):
+    for path in ("/api/groups", "/api/links", "/api/settings", "/api/tags", "/api/backup"):
+        assert client.get(path, headers=auth_headers).status_code == 200
+
+    response = client.delete("/api/tags/missing", headers=auth_headers)
+    assert response.status_code == 200
+    assert response.json() == {"removed": 0}
+    assert _snapshots(client) == []

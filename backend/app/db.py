@@ -181,7 +181,10 @@ _DATA_MUTATION_PREFIXES = (
 
 def _maybe_write_snapshot(request: Request) -> None:
     """数据变更提交并关闭请求连接后写自动快照（V19）。"""
-    if not request.url.path.startswith(_DATA_MUTATION_PREFIXES):
+    if (
+        request.method not in {"POST", "PUT", "PATCH", "DELETE"}
+        or not request.url.path.startswith(_DATA_MUTATION_PREFIXES)
+    ):
         return
     from app.snapshot import write_snapshot
 
@@ -203,7 +206,9 @@ def get_db(request: Request) -> Iterator[sqlite3.Connection]:
     try:
         yield conn
         conn.commit()
-        changed = conn.total_changes > before
+        # 认证更新的是会话活跃时间，不属于备份的数据。
+        session_changes = getattr(request.state, "session_touch_changes", 0)
+        changed = conn.total_changes - before > session_changes
     except BaseException:
         conn.rollback()
         raise
