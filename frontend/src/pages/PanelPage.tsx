@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { Link } from "react-router-dom";
 
 import { authApi, healthApi, linksApi, panelApi, rssApi } from "../api/client";
@@ -28,15 +28,22 @@ import { LinkPreviewModal } from "../components/LinkPreviewModal";
 import { HealthTrendModal } from "../components/HealthTrendModal";
 import { PageSkeleton } from "../components/PageSkeleton";
 import { SiteFooter } from "../components/SiteFooter";
-import { AuroraBackground } from "../components/bits/AuroraBackground";
-import { BlurText } from "../components/bits/BlurText";
-import { FloatingBackground } from "../components/FloatingBackground";
-import { TechAmbience } from "../components/bits/TechAmbience";
 import { useToast } from "../hooks/useToast";
 import { useI18n } from "../lib/i18n";
 
+const PanelAmbience = lazy<ComponentType>(async () => {
+  try {
+    const { PanelAmbience } = await import("../components/PanelAmbience");
+    return { default: PanelAmbience };
+  } catch (error) {
+    console.error("加载首页背景失败", error);
+    return { default: () => null };
+  }
+});
+
 export function PanelPage() {
   const [panel, setPanel] = useState<PanelOut | null>(null);
+  const [showAmbience, setShowAmbience] = useState(false);
   const [me, setMe] = useState<MeOut | null>(null);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -78,6 +85,17 @@ export function PanelPage() {
   const searchRef = useRef<HTMLInputElement>(null);
   const meRef = useRef<MeOut | null>(null);
   const panelRef = useRef<PanelOut | null>(null);
+  const panelReady = panel !== null;
+  useEffect(() => {
+    if (!panelReady) return;
+    const showBackground = () => setShowAmbience(true);
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(showBackground, { timeout: 1000 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = window.setTimeout(showBackground, 150);
+    return () => window.clearTimeout(timer);
+  }, [panelReady]);
   useEffect(() => {
     meRef.current = me;
   }, [me]);
@@ -265,9 +283,11 @@ export function PanelPage() {
       })),
     [panel, query, tagFilter],
   );
-  const ungrouped = (panel?.ungrouped ?? []).filter(
-    (link) =>
-      matches(link, query) && (tagFilter === null || link.tags.includes(tagFilter)),
+  const ungrouped = useMemo(
+    () => (panel?.ungrouped ?? []).filter(
+      (link) => matches(link, query) && (tagFilter === null || link.tags.includes(tagFilter)),
+    ),
+    [panel, query, tagFilter],
   );
   const searching = Boolean(query.trim()) || tagFilter !== null;
   const isGroupCollapsed = (groupId: number) =>
@@ -326,6 +346,10 @@ export function PanelPage() {
     }
     return items;
   }, [groups, ungrouped, collapsedGroups, searching]);
+  const linkPositions = useMemo(
+    () => new Map(flatLinks.map(({ link }, index) => [link.id, index])),
+    [flatLinks],
+  );
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -476,9 +500,11 @@ export function PanelPage() {
 
   return (
     <div className="relative flex min-h-screen flex-col overflow-hidden bg-background">
-      <FloatingBackground theme="auto" transparent shapeCount={10} />
-      <AuroraBackground />
-      <TechAmbience />
+      {showAmbience ? (
+        <Suspense fallback={null}>
+          <PanelAmbience />
+        </Suspense>
+      ) : null}
       <div className="relative z-10 flex flex-1 flex-col">
         <AppHeader
           title={me ? t("欢迎，{name}", { name: me.user.username }) : t("快捷方式")}
@@ -544,14 +570,7 @@ export function PanelPage() {
               <DateTimeWidget username={me?.user.username} />
               <Brand className="brand-halo h-14 w-14" />
               <h1 className="text-3xl font-bold tracking-tight text-foreground">
-                <BlurText
-                  as="span"
-                  text={site.site_name}
-                  animateBy="words"
-                  direction="top"
-                  delay={120}
-                  stepDuration={0.35}
-                />
+                {site.site_name}
               </h1>
               <p className="text-sm text-muted">{site.slogan}</p>
               {site.description ? (
@@ -821,9 +840,7 @@ export function PanelPage() {
                           setRecents(recordRecent(activated))
                         }
                         onOpenModal={setPreviewLink}
-                        listIndex={flatLinks.findIndex(
-                          (item) => item.link.id === link.id,
-                        )}
+                        listIndex={linkPositions.get(link.id)}
                         draggable={canDrag}
                         isDragOver={dragOverId === link.id}
                         status={linkHealth(link.id)?.status}
@@ -857,9 +874,7 @@ export function PanelPage() {
                     link={link}
                     onActivate={(activated) => setRecents(recordRecent(activated))}
                     onOpenModal={setPreviewLink}
-                    listIndex={flatLinks.findIndex(
-                      (item) => item.link.id === link.id,
-                    )}
+                    listIndex={linkPositions.get(link.id)}
                     draggable={canDrag}
                     isDragOver={dragOverId === link.id}
                     status={linkHealth(link.id)?.status}

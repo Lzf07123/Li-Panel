@@ -22,10 +22,10 @@ def current_user(
     user = get_session_user(conn, token)
     if user is None:
         raise HTTPException(status_code=401, detail="会话无效或已过期")
-    conn.execute(
+    request.state.session_touch_changes = conn.execute(
         "UPDATE sessions SET last_used_at = datetime('now') WHERE token = ?",
         (token,),
-    )
+    ).rowcount
     return user
 
 
