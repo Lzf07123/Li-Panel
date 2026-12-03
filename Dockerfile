@@ -46,12 +46,13 @@ RUN if [ "${APT_MIRROR}" != "deb.debian.org" ]; then \
       sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
     fi && \
     apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl && \
+      apt-get install -y --no-install-recommends ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
 COPY backend/pyproject.toml backend/uv.lock ./
 RUN pip install --no-cache-dir uv && \
-    uv sync --frozen --no-dev
+    uv sync --frozen --no-dev --no-cache && \
+    pip uninstall -y uv
 
 COPY backend/app ./app
 COPY --from=frontend /app/frontend/dist ./frontend/dist
@@ -64,6 +65,6 @@ USER appuser
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD curl -fsS "http://localhost:8000/api/health" || exit 1
+  CMD ["python", "-c", "import http.client, sys; conn = http.client.HTTPConnection('127.0.0.1', 8000, timeout=2); conn.request('GET', '/api/health'); sys.exit(conn.getresponse().status != 200)"]
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

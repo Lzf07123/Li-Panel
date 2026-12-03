@@ -1,5 +1,4 @@
-// 构建后预压缩静态资源，配合 nginx gzip_static 使用：
-// 磁盘上存一份 .gz，运行时 nginx 直接发送，不再每请求动态 gzip 占 CPU。
+// 构建后为静态资源生成 .gz 副本，应用按 Accept-Encoding 选用。
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";

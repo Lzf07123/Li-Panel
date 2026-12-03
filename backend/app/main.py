@@ -6,8 +6,8 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
 
+from app.assets import PrecompressedAssets
 from app.brand_defaults import seed_site_defaults
 from app.config import Settings, load_settings
 from app.db import connect, init_schema
@@ -200,7 +200,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if (FRONTEND_DIST / "assets").exists():
         app.mount(
             "/assets",
-            StaticFiles(directory=FRONTEND_DIST / "assets"),
+            PrecompressedAssets(directory=FRONTEND_DIST / "assets"),
             name="assets",
         )
 
